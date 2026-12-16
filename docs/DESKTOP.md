@@ -6,7 +6,7 @@
 
 USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 中完成配对。工作台优先通过 Apple Core Media I/O 和 AVFoundation 接收 USB 实时画面，只显示最新一帧。卡片隐藏后会暂停视频。视频暂不可用时，工作台使用 Xcode 的设备截图继续预览。手动保存 PNG 仍通过 Xcode 截图，需要目标设备支持该命令。iOS 真机触控使用已有的 MCP 与 Appium 桥。Android 需要开启 USB 调试并授权 ADB，连接后可在工作台操作。 [Apple 信任电脑说明](https://support.apple.com/en-us/109054) · [Apple Core Media I/O](https://developer.apple.com/documentation/coremediaio/kcmiohardwarepropertyallowscreencapturedevices?language=objc) · [Android USB 调试](https://developer.android.com/studio/run/device#connect)
 
-设备快捷栏固定在卡片底边。旋转时设备画面在原卡片内重新适配。左侧是主屏幕、录屏和截图，iOS 模拟器还有「热刷新」。右侧是旋转、眼睛、Agent 和模拟器关机。关机仅作用于选中的 iOS 或 Android 模拟器，进行中的录屏会先保存。Android 模拟器抓包时会先恢复这台设备的代理。USB 真机继续使用截图、眼睛和 Agent。iOS 模拟器的方向切换依赖当前 Xcode 支持的设备方向命令。
+卡片右上角可放大当前设备或打开悬浮小窗。设备快捷栏固定在卡片底边，可暂停画面、打开 Agent 和设备菜单。旋转时设备画面在原卡片内重新适配。截图和录屏在设备菜单里，iOS 模拟器还可从底栏热刷新。关机仅作用于选中的 iOS 或 Android 模拟器，进行中的录屏会先保存。Android 模拟器抓包时会先恢复这台设备的代理。iOS 模拟器的方向切换依赖当前 Xcode 支持的设备方向命令。
 
 在「全部设备」网格中，按住卡片标题或左边的拖拽图标，把卡片拖到目标位置。蓝线标出放手后的位置，设备顺序会保存在本机。点眼睛图标可让画面变黑并暂停预览采集，设备继续运行，卡片和底栏留在原位。再点一次图标即可恢复画面。每台设备的显示状态都会保存在本机。
 
@@ -34,7 +34,7 @@ iOS 模拟器的资源测量、服务精简、恢复和磁盘清理由单独安�
 
 打开「启动设备 → iOS · SimSlim」，选择已关机的模拟器。工作台调用 `simslim boot`，再用 `simslim on --no-reboot` 应用精简配置。「创建 iOS 模拟器」也使用这条启动路径。
 
-「启动设备 → Android · avdslim」列出 Android SDK 里的 AVD。工作台先通过 `avdslim start` 使用低内存参数冷启动，待 Android 完成启动后，再对这台设备执行 `avdslim on`。冷启动跳过已有快照，设备的数据分区会继续使用。「普通启动」通过 Xcode 或 Android Emulator 沿用设备现有设置，可用于测试依赖 Android 相机、音频或 iOS 后台服务的功能。设备已精简过时，可先从卡片菜单恢复需要的服务。[avdslim 启动说明](https://github.com/kdbhalala/avdslim#12-start--launch-emulator-start-run-launch)
+「启动设备 → Android 模拟器 → 内置 Android 16」会复用本机兼容的 Android 组件，缺少时首次下载，启动后直接显示在工作台内。同一菜单中的「本地 AVD · avdslim」列出 Android SDK 里的其他 AVD。它会使用低内存参数冷启动并在开机后应用精简配置，继续使用设备的数据分区。「普通启动」沿用已有的设备设置。[avdslim 启动说明](https://github.com/kdbhalala/avdslim#12-start--launch-emulator-start-run-launch)
 
 运行中的 Android 模拟器也有「内存与服务」菜单。可以查看主机和模拟器内存、精简当前模拟器的后台组件，并恢复 avdslim 记录的设置。工作台保留动画、蓝牙、后台进程上限、同步、定位以及初始化设置。精简与恢复需要 avdslim 1.0.18 或更新版本。[avdslim](https://github.com/kdbhalala/avdslim) · [1.0.18 恢复行为修正](https://github.com/kdbhalala/avdslim/releases/tag/v1.0.18)
 
@@ -64,7 +64,7 @@ build/android-card-smoke "$ANDROID_SERIAL" "$QA_AVD_NAME" build/android-card-qa
 
 ## iPhone Duo 内外屏
 
-在设备卡片菜单中选择「合上」「半开」或「展开」。工作台读取铰链角度和屏幕背光状态，并按实际亮起的屏幕切换预览、点按和拖动。方向菜单控制该屏幕的系统方向。「保存截图」捕获当前屏幕。录屏从开始时选定的面板持续录制，换屏后可以结束录制并新开一段。
+点击设备卡片右上角的折叠按钮，可直接合上或展开 iPhone Duo。设备菜单里的「折叠姿态」也可以选半开。工作台读取铰链角度和屏幕背光状态，并在新屏幕的画面就绪后同步切换预览和触控。方向菜单控制当前屏幕的系统方向。「保存截图」捕获当前屏幕。录屏从开始时选定的面板持续录制，换屏后可以结束录制并新开一段。
 
 Codex 可用 `set_fold_posture` 工具切换姿态，并调用 `tap_fraction` 在最新截图上按比例点按。也可以在已启动、空闲的模拟器上独立运行命令。
 
@@ -102,7 +102,7 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 
 ## 网络抓包
 
-从顶部「抓包」开始，工作台会自动接入在线模拟器。右侧可筛选设备、展开域名，并按同域名、方法和路径对比两台设备。抓包时可以隐藏面板并继续记录。停止会恢复本次修改的 Android 模拟器代理设置，保留请求供查看和导出，点击「关闭」即可收起面板。抓包组件使用 Python 3.12 或更新版本，可通过 `./scripts/setup-network-capture.sh` 单独安装。
+从顶部「抓包」开始，工作台会自动接入在线模拟器。右侧可筛选设备、展开域名，并按同域名、方法和路径对比两台设备。抓包时可以隐藏面板并继续记录。停止会恢复本次修改的 Android 模拟器代理设置，保留请求供查看和导出，点击「关闭」即可收起面板。抓包需要 Python 3.12 或更新版本。应用自带抓包脚本，首次启动抓包时会复用或自动准备 Python 依赖。
 
 - **域名和时间线**。默认按域名分组，抓到新接口时对应域名会短暂高亮。切换到「时间线」可按请求开始时间查看，点「最新接口」可定位当前筛选结果中最新抓到的接口。用上下方向键可在可见请求间切换。
 - **筛选和查看**。可组合设备、记录类型、HTTP 方法、状态和搜索文本。在「工具 → 筛选预设」保存常用条件。详情可限定当前域名，拖动分隔线可调整列表高度。右键请求可复制脱敏 cURL、Fetch、Swift、Python 和请求头，也可固定、备注或关联同设备的问题标注。按住 Command 点选或用 Shift 选择一段请求，可以导出选中项或在「工具」批量固定。需要补鉴权或正文时，复制前会提示。
@@ -111,9 +111,8 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 
 - **Android 模拟器**会通过各自的 ADB 转发接入本机代理。使用系统代理的 HTTP 客户端可以直接抓取。
 - **iOS 模拟器**首次启动抓包时会自动准备分流组件。如果 macOS 要求你批准 Mitmproxy Redirector，批准后正在运行的抓包会话会自动接入这些模拟器。
-- **HTTPS 解密**。安装脚本会准备本机抓包证书。「HTTPS 解密」内可一次保存多个域名或通配域名，连接详情的「记住域名并解密」可为单台 iOS 模拟器保存域名。以后开始抓包时会自动为配置过的 iOS 模拟器安装证书并恢复域名设置。新连接会应用该设置，证书异常可在详情里重试。Android App 需要已有的 Debug 证书信任配置。[Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config)
-- **自动发现新调试域名**。默认启用，可在「HTTPS 解密」关闭。配置 `api-pre.example.com` 后，iOS 模拟器访问同环境的 `auth-pre.example.com` 时会自动尝试解密。抓到响应后按模拟器记住域名。握手失败会记录原因，后续连接自动恢复加密透传。
-- **Android HTTPS**。在「HTTPS 解密」选中 Android 模拟器，点击「打开证书设置」。在 Android 的安全设置中安装下载目录里的 `DeviceLoomAI-Capture.crt`，回到面板点击「证书已安装，启用」。随后新连接会按已配置的调试域名自动解密。应用的 Debug 构建需信任用户证书。不同测试域的域名可在连接详情单独启用。[Android 调试证书配置](https://developer.android.com/privacy-and-security/security-config#debug-overrides)
+- **HTTPS 自动解密**。抓包会自动尝试解密从接入模拟器经过代理的 HTTPS 新连接，收到响应后按设备记住域名。iOS 模拟器会自动安装调试证书。连接详情会显示未解密的原因或置灰的「已解密」状态。握手失败后，后续连接保持加密透传。需要限制范围时，可在「HTTPS 解密」关闭自动解密并手动指定域名。
+- **Android HTTPS**。工具自动配置模拟器代理、准备 `DeviceLoomAI-Capture.crt` 并尝试解密新连接。已信任这张证书的 Debug 构建可直接抓包。Android 11 起，将 CA 加入模拟器的用户证书库需要在系统设置确认。打开设备的「Android 证书设置」，在「更多安全和隐私设置 → 加密与凭据 → 安装证书 → CA 证书」确认后，在文件选择器点击左上角菜单切到「下载」，选择 `DeviceLoomAI-Capture.crt`。默认的「最近」可能是空的。旧 TLS 记录会保留。安装后若新连接仍透传，点击「重试 HTTPS」并重新打开 Debug App。使用独立证书策略的客户端仍可能拒绝抓包证书。自有 Debug 构建也可以直接信任随构建提供的抓包证书。[Android HTTPS 设置](../README.md#android-https-setup)
 - **抓包状态与失败排查**。展开「设备抓包状态」查看每台模拟器的代理接入情况、接口数、连接数、失败数和最新记录时间。设备和域名筛选覆盖当前保留的记录，可加载更早的结果。收到 HTTP 响应头时会显示实际状态码，未收到响应头的网络失败会显示原因分类。「清空」会移除各设备的未固定记录，后续流量继续抓取，已固定请求和会话归档会保留。
 - **弱网模拟**。可为单台模拟器或全部模拟器选择受限、慢速或高延迟档位。代理会给可读取的请求增加延迟，并按小正文和 WebSocket 消息的大小模拟传输耗时。大正文仍流式传输。HTTP 详情显示本次模拟增加的延迟，停止抓包后恢复正常。
 - **流式响应和协议**。带「WS」或「SSE」标识的请求可在「消息」页实时查看或搜索。WebSocket 支持按方向筛选并记录关闭码。二进制和超大正文会显示元数据。请求详情可看 GraphQL 操作、multipart 字段与文件大小，以及 gRPC 消息帧大小。HAR 可导出握手及 HTTP 请求详情。
@@ -123,6 +122,13 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 - **数据和导出**。本机保留最近 1,000 条未固定记录和已固定的请求。面板按筛选结果分页，每页 250 条，HAR 可导出全部保留记录。授权头、Cookie 和识别出的敏感字段会脱敏。支持查看 JSON、表单、纯文本、头信息和代理侧耗时。大型正文、其他正文类型和部分压缩格式显示其采集状态。
 
 AI 领取设备后可用 `list_network_requests`、`get_network_request` 和 `export_network_request_code` 查看请求或导出复现代码。用 `list_saved_network_sessions` 查会话，再用 `compare_network_sessions` 批量对比，或用 `compare_network_requests` 对比单条接口。`list_websocket_messages` 和 `list_sse_events` 可读取已领取设备的流式消息。
+
+## 数据库预览
+
+点击顶部「数据库」或设备菜单里的「查看数据库」，在抓包所在的侧栏选择设备、应用、文件和数据表。可查看和复制字段，按关键词筛选当前表并翻页。「打开文件」可读取本机的 SQLite 导出文件。网络抓包可在切换侧栏期间继续运行。左右拖动中间分隔线可以调整侧栏宽度，双击恢复默认。
+
+- iOS 模拟器可列出应用沙盒和所属 App Group 中的数据库。Android 通过 ADB 读取启用调试的应用数据库，并在本机临时副本里预览。iPhone、iPad 真机可通过本机文件入口查看应用导出的 SQLite 文件。 [Android 应用文件访问](https://developer.android.com/studio/debug/device-file-explorer)
+- SQLCipher 文件可以使用应用提供的开发密钥，以只读方式预览。安装 SQLCipher CLI（`brew install sqlcipher`）后，点击「使用 SQLCipher 密钥」，按库的版本选择 SQLCipher 4 或 3。保留 32 字节明文文件头的库需要选择 SQLCipher 4，并提供包含 32 字节原始密钥和 16 字节盐值的完整 `x'…'` 密钥。密钥仅用于当前预览会话。应用自定义的加密格式可从应用导出 SQLite 副本后查看。 [SQLCipher 配置](https://www.zetetic.net/sqlcipher/sqlcipher-api/)
 
 ## 问题标注
 
