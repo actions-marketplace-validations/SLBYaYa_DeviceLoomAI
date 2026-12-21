@@ -33,6 +33,7 @@ final class SimTile: NSView {
     private var androidSnapshotSize = CGSize.zero
     private var androidViewport: AndroidDevice.Viewport?
     private var androidCornersKnown = false
+    private let androidFoldable: Bool
     private var lastAndroidVideoFrame: TimeInterval = 0
     private var lastAndroidInteraction: TimeInterval = 0
     private var nextAndroidGeometryCheck: TimeInterval = 0
@@ -60,6 +61,24 @@ final class SimTile: NSView {
     private let input: DeviceTools.Input
     private var header: NSStackView!
     private let deviceTitle = NSTextField(labelWithString: "")
+    var onLabInput: ((LabInput) -> Void)?
+    var labTurns: Int { presentedTurns }
+    var labDigitizer: SGTouchChannel? { digitizer }
+    func changeLabGeometry(_ key: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            deviceMenu.geometry(key) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+    }
+    private var foldControl: FoldPostureBar?
+    private let performanceLabel = NSTextField(labelWithString: "")
+
+    func showPerformance(_ summary: String?) {
+        performanceLabel.stringValue = summary ?? ""
+        performanceLabel.isHidden = summary == nil || bounds.width < (supportsFolding ? 458 : 258)
+    }
     private let dragGrip = NSImageView()
     private var dragOrigin: CGPoint?
     let indexLabel = NSTextField(labelWithString: "")
@@ -81,10 +100,16 @@ final class SimTile: NSView {
     private(set) var cardAspect: CGFloat = 0.46
     private var hasFixedCardAspect = false
     var cardPreview: DeviceCanvasLayout.Preview {
-        DeviceCanvasLayout.Preview(aspect: cardAspect, style: foldable ? .duoCover : bezel.deviceStyle)
+        DeviceCanvasLayout.Preview(aspect: previewAspect, style: bezel.deviceStyle, turns: hardwareTurns)
+    }
+    private var hardwareTurns: Int {
+        if android != nil { return androidViewport?.rotation ?? (previewAspect > 1 && !androidNaturallyLandscape ? 1 : 0) }
+        if wiredIPhone != nil { return previewAspect > 1 ? 1 : 0 }
+        return presentedTurns
     }
     var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
     var onFocus: (() -> Void)?
+    var onPerformanceInput: (() -> Void)?
     var onDatabase: (() -> Void)?
     var isFocused = false
     var onMini: (() -> Void)?
@@ -117,17 +142,33 @@ final class SimTile: NSView {
     private var panelIsCover = true
     private var awaitingPanelFrame = false
     private(set) var geometryAction = false
-    private var androidTransition: (turns: Int?, deadline: TimeInterval)?
+    struct AndroidTransition {
+        let turns: Int?
+        let cover: Bool?
+        let started: TimeInterval
+        var deadline: TimeInterval { started + 2 }
+
+        func accepts(_ viewport: AndroidDevice.Viewport?) -> Bool {
+            if let cover, viewport?.isCover != cover { return false }
+            if let turns, viewport?.rotation != turns { return false }
+            return true
+        }
+    }
+    private var androidTransition: AndroidTransition?
     private var nextPanelCheck: TimeInterval = 0
     private var fastPanelChecksUntil: TimeInterval = 0
     private var panelPending = false
     private var previewTurns: Int { ((requestedSimulatorTurns ?? panelTurns) + manualTurns) % 4 }
     private var presentedTurns: Int { awaitingPanelFrame ? displayedFrameTurns : previewTurns }
+    var androidNaturallyLandscape: Bool {
+        if let landscape = androidViewport?.naturallyLandscape { return landscape }
+        return android.flatMap { ManagedAndroid.Profile.matching($0.name) } == .tablet
+    }
     var isDeviceLandscape: Bool {
-        if let desired = androidTransition?.turns { return desired % 2 != 0 }
+        if let desired = androidTransition?.turns { return androidNaturallyLandscape != (desired % 2 != 0) }
         return device == nil ? previewAspect > 1 : presentedTurns % 2 != 0
     }
-    var supportsFolding: Bool { foldable || android?.supportsFolding == true }
+    var supportsFolding: Bool { foldable || androidFoldable }
     private(set) var foldPose: String?
     private(set) var hingeAngle: Double?
 
@@ -164,6 +205,10 @@ final class SimTile: NSView {
         self.foldable = foldable
         input = DeviceTools.Input(device: udid)
         self.android = android
+        let profile = android.flatMap { ManagedAndroid.Profile.matching($0.name) }
+        androidFoldable = profile == .fold || android?.supportsFolding == true
+        if profile == .tablet { cardAspect = 1.6 }
+        if profile == .fold { cardAspect = 2076.0 / 2152 }
         self.wiredIPhone = wiredIPhone
         if foldable { cardAspect = 0.69 }
         wiredPreview = wiredIPhone.map(WiredIPhonePreview.init)
@@ -207,7 +252,17 @@ final class SimTile: NSView {
         dragGrip.toolTip = L("拖动卡片调整顺序")
         dragGrip.isHidden = true
         dragGrip.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        header = NSStackView(views: [dragGrip, idx, tl, NSView()])
+        performanceLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        performanceLabel.textColor = WorkbenchChrome.muted
+        performanceLabel.isHidden = true
+        performanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        header = NSStackView(views: [dragGrip, idx, tl, NSView(), performanceLabel])
+        if supportsFolding {
+            let control = FoldPostureBar()
+            control.onSelect = { [weak self] in self?.invokeDeviceShortcut($0) }
+            header.addArrangedSubview(control)
+            foldControl = control
+        }
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 4
@@ -235,10 +290,10 @@ final class SimTile: NSView {
         addSubview(bezel)
         addSubview(shortcuts)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: supportsFolding ? 2 : 4),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            header.heightAnchor.constraint(equalToConstant: 24)
+            header.heightAnchor.constraint(equalToConstant: supportsFolding ? 28 : 24)
         ])
         displayView.layer?.masksToBounds = true
         displayView.layer?.addSublayer(rotatedScreen)
@@ -294,6 +349,7 @@ final class SimTile: NSView {
             return false
         }
         pendingHomePresses += 1
+        onLabInput?(.navigation(recordAsRecents || count == 2 ? "recents" : "home"))
         workflowCapture.button(recordAsRecents || count == 2 ? "recents" : "home", replacesHome: replacesHome)
         extendInteractivePreview()
         nextFrame = 0
@@ -343,7 +399,7 @@ final class SimTile: NSView {
     @objc private func openDeviceResources() {
         let y = resources.isFlipped ? resources.bounds.maxY + 2 : resources.bounds.minY - 2
         resources.showsAccentBackground = true
-        defer { resources.showsAccentBackground = isAnnotatingIssue }
+        defer { resources.showsAccentBackground = false }
         resourcesMenu.popUp(positioning: nil, at: NSPoint(x: resources.bounds.minX, y: y), in: resources)
     }
 
@@ -402,12 +458,13 @@ final class SimTile: NSView {
         manualTurns = turns
         if let contents = displayedScreenContents { applyScreenContents(contents as AnyObject, turns: previewTurns) }
         refreshDisplay()
-        if isMini { onDisplayResize?() }
+        if isMini || cardPreview.span == 2 { onDisplayResize?() }
     }
 
-    func beginGeometryAction() -> Bool {
+    func beginGeometryAction(posture: String? = nil) -> Bool {
         guard !geometryAction else { return false }
         geometryAction = true
+        foldControl?.show(foldPose, pending: posture, busy: true)
         cancelContact()
         prioritizeGeometry()
         shortcuts.showGeometryPending(true)
@@ -416,6 +473,7 @@ final class SimTile: NSView {
 
     func endGeometryAction() {
         geometryAction = false
+        foldControl?.show(foldPose)
         shortcuts.showGeometryPending(false)
     }
 
@@ -430,6 +488,7 @@ final class SimTile: NSView {
     func updateFoldPose(_ pose: String?, angle: Double?) {
         foldPose = pose
         hingeAngle = angle
+        if !geometryAction { foldControl?.show(pose) }
     }
 
     func showPanel(_ panel: Panel, clearPreviewRotation: Bool = false, requestedTurns: Int? = nil) {
@@ -452,7 +511,7 @@ final class SimTile: NSView {
             awaitingPanelFrame = true
             panelIsCover = panel.primary ?? panelIsCover
             if panelIsCover { updateFoldPose("closed", angle: nil) }
-            else if foldPose == nil || foldPose == "closed" { updateFoldPose(nil, angle: nil) }
+            else if foldPose == nil || foldPose == "closed" { updateFoldPose("open", angle: nil) }
         }
         panelSize = size
         panelTurns = turns
@@ -464,7 +523,7 @@ final class SimTile: NSView {
         if !awaitingPanelFrame, previewTurns != previousTurns, let contents = displayedScreenContents {
             applyScreenContents(contents as AnyObject, turns: previewTurns)
             animateCaseChange()
-            if isMini { onDisplayResize?() }
+            if isMini || cardPreview.span == 2 { onDisplayResize?() }
         }
         refreshDisplay()
     }
@@ -477,20 +536,26 @@ final class SimTile: NSView {
         nextPanelCheck = 0
         refreshDisplay()
         animateCaseChange()
-        if isMini { onDisplayResize?() }
+        if isMini || cardPreview.span == 2 { onDisplayResize?() }
     }
 
-    static func readSimulatorPanel(_ id: String, foldable: Bool) throws -> Panel? {
+    nonisolated static func readSimulatorPanel(_ id: String, foldable: Bool, pose: String? = nil) throws -> Panel? {
         guard let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil) else { return nil }
         let data = try DeviceTools.run("xcrun", ["simctl", "spawn", id, helper.path, "panels"])
         let records = try JSONDecoder().decode(PanelTable.self, from: data).displays
         let active = records.filter { $0.backlightState == "activeOn" || $0.backlightState == "activeDimmed" }
+        // Screen Inspector may capture while the previous panel is still fading out.
+        // Background discovery without a confirmed posture still requires a single lit display.
+        if foldable, let pose {
+            return active.first { $0.primary == (pose == "closed") }
+        }
         if active.count == 1 { return active.first }
         return !foldable && records.count == 1 ? records.first : nil
     }
 
     private func updateSimulatorPanel(_ now: TimeInterval) {
-        guard device != nil, !panelPending, now >= nextPanelCheck else { return }
+        // The hinge command already observes the active panel and returns it on confirmation.
+        guard device != nil, !(foldable && geometryAction), !panelPending, now >= nextPanelCheck else { return }
         nextPanelCheck = now + (now < fastPanelChecksUntil ? 0.16 : (foldable ? 0.85 : 3))
         panelPending = true
         let generation = displayGeneration
@@ -498,7 +563,7 @@ final class SimTile: NSView {
             let panel = try? Self.readSimulatorPanel(self.udid, foldable: self.foldable)
             DispatchQueue.main.async {
                 self.panelPending = false
-                guard self.displayGeneration == generation else { return }
+                guard self.displayGeneration == generation, !(self.foldable && self.geometryAction) else { return }
                 if let panel { self.showPanel(panel) }
             }
         }
@@ -529,15 +594,20 @@ final class SimTile: NSView {
         }
         updateSimulatorPanel(now)
         if let android, let androidPreview {
-            if let transition = androidTransition, now >= transition.deadline { androidTransition = nil }
+            if let transition = androidTransition, now >= transition.deadline {
+                androidTransition = nil
+                nextAndroidGeometryCheck = 0
+            }
             androidTouch?.prepare()
-            if let video = androidPreview.update(now: now, nativeSize: androidSnapshotSize) {
+            // The hinge can commit while display 0 still points to the old panel.
+            // Keep the latest frame in the mailbox until we know its destination.
+            let ready = androidTransition?.accepts(androidViewport) ?? true
+            if let video = androidPreview.update(now: now, nativeSize: androidSnapshotSize, takeFrame: ready) {
                 // Some encoders keep their original output dimensions on rotation.
                 // For a framing-aware stream, the first frame matching the guest's new
                 // viewport can be displayed while the snapshot request is still in flight.
                 if androidPreview.deliversCompleteFrames, let viewport = androidViewport,
-                   viewport.matchesPhysicalDisplay, let transition = androidTransition,
-                   transition.turns == nil || transition.turns == viewport.rotation,
+                   viewport.matchesPhysicalDisplay, androidTransition != nil,
                    matchesAndroidAspect(video.width, video.height, viewport.size) {
                     applyAndroidDimensions(viewport.size)
                     androidTransition = nil
@@ -559,20 +629,24 @@ final class SimTile: NSView {
                 : now - lastAndroidVideoFrame > 0.12)
             let checkGeometry = now >= nextAndroidGeometryCheck
             if live, !videoDelayed, !checkGeometry { return }
-            if checkGeometry { nextAndroidGeometryCheck = now + (androidTransition == nil ? 1.25 : 0.09) }
-            nextFrame = now + (interacting ? 0.08 : 0.25)
+            if checkGeometry { nextAndroidGeometryCheck = now + (androidTransition == nil ? 1.25 : 0.06) }
+            nextFrame = now + (androidTransition != nil ? 0.06 : interacting ? 0.08 : 0.25)
             framePending = true
             let generation = displayGeneration
             let transition = androidTransition
-            let readCorners = checkGeometry && !androidCornersKnown
+            let readCorners = checkGeometry && !androidCornersKnown && transition == nil
+            // Publish the viewport immediately so video can win the race with the PNG fallback.
+            let preferVideo = live && androidPreview.deliversCompleteFrames &&
+                transition.map { now - $0.started < 0.45 } == true
+            let foldableDisplay = androidFoldable
+            let lastDisplayID = androidViewport?.displayID
             frames.async { [weak self] in
                 let viewport = checkGeometry ? (try? android.viewport()) : nil
                 let size = viewport?.size ?? previousSnapshot
                 let shortSide = min(size.width, size.height)
                 let corner = readCorners && shortSide > 0 ? (try? android.displayCornerFraction(shortSide: shortSide)) : nil
-                let waitingForOrientation = checkGeometry && transition?.turns != nil &&
-                    viewport?.rotation != nil && viewport?.rotation != transition?.turns
-                if waitingForOrientation ||
+                let waitingForOrientation = transition?.accepts(viewport) == false
+                if waitingForOrientation || (preferVideo && viewport?.matchesPhysicalDisplay == true) ||
                     (live && !videoDelayed && transition == nil && (viewport == nil || size == previousSnapshot)) {
                     DispatchQueue.main.async {
                         guard let self else { return }
@@ -583,18 +657,21 @@ final class SimTile: NSView {
                     }
                     return
                 }
-                let result = Result { try android.capture() }
+                let displayID = foldableDisplay ? (viewport?.displayID ?? lastDisplayID) : nil
+                let result = Result { try android.capture(displayID: displayID) }
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.framePending = false
                     guard self.issueEditor == nil, self.displayGeneration == generation else { return }
+                    // A late snapshot must never replace a newer frame from the new panel.
+                    if transition != nil, self.androidTransition == nil, self.lastAndroidVideoFrame >= now { return }
                     self.updateAndroidCorners(corner)
                     self.updateAndroidViewport(viewport)
                     switch result {
                     case let .success(image):
                         let size = CGSize(width: image.width, height: image.height)
                         if let transition = self.androidTransition, let viewport = self.androidViewport {
-                            guard transition.turns == nil || transition.turns == viewport.rotation else { return }
+                            guard transition.accepts(viewport) else { return }
                             if viewport.matchesPhysicalDisplay,
                                !self.matchesAndroidAspect(image.width, image.height, viewport.size) { return }
                             self.androidTransition = nil
@@ -608,7 +685,12 @@ final class SimTile: NSView {
                         if !androidPreview.isLive || self.androidFrame == nil ||
                             (videoDelayed && self.lastAndroidVideoFrame <= now) { self.applyScreenContents(image) }
                     case let .failure(error):
-                        if !androidPreview.isLive {
+                        if let change = self.androidTransition, change.deadline > ProcessInfo.processInfo.systemUptime {
+                            // screencap may briefly fail while Android moves display 0.
+                            // Keep polling the switch instead of applying the idle 2 s backoff.
+                            self.nextFrame = ProcessInfo.processInfo.systemUptime + 0.08
+                            self.nextAndroidGeometryCheck = 0
+                        } else if !androidPreview.isLive {
                             self.displayView.toolTip = error.localizedDescription
                             self.nextFrame = ProcessInfo.processInfo.systemUptime + 2
                         }
@@ -674,7 +756,12 @@ final class SimTile: NSView {
         if androidViewport != viewport {
             cancelContact()
             if androidViewport != nil { animateCaseChange() }
+            if androidViewport?.displayID != viewport.displayID { androidCornersKnown = false }
             needsLayout = true
+        }
+        if androidFoldable, androidViewport?.displayID != viewport.displayID || foldPose == nil {
+            if viewport.isCover { updateFoldPose("closed", angle: nil) }
+            else if foldPose != "half-open" { updateFoldPose("open", angle: nil) }
         }
         androidViewport = viewport
     }
@@ -696,9 +783,19 @@ final class SimTile: NSView {
         setDimensions(width: Int(size.width), height: Int(size.height))
     }
 
-    func refreshAndroidOrientation(expect turns: Int? = nil) {
+    func refreshAndroidOrientation(expect turns: Int? = nil, posture: String? = nil) {
         cancelContact()
-        androidTransition = (turns, ProcessInfo.processInfo.systemUptime + 2)
+        let managedFold = android.flatMap { ManagedAndroid.Profile.matching($0.name) } == .fold
+        // Half-open and open use the same inner screen. Keep live input uninterrupted.
+        if managedFold, turns == nil, let posture, androidTransition == nil,
+           let viewport = androidViewport, viewport.size == androidSnapshotSize,
+           viewport.isCover == (posture == "closed") {
+            nextAndroidGeometryCheck = 0
+            prioritizeGeometry()
+            return
+        }
+        androidTransition = AndroidTransition(turns: turns, cover: managedFold ? posture.map { $0 == "closed" } : nil,
+                                              started: ProcessInfo.processInfo.systemUptime)
         nextAndroidGeometryCheck = 0
         prioritizeGeometry()
         refreshDisplay()
@@ -786,11 +883,11 @@ final class SimTile: NSView {
         guard w > 0, h > 0, CGFloat(w) != surfW || CGFloat(h) != surfH else { return }
         if android != nil { cancelContact() }
         surfW = CGFloat(w); surfH = CGFloat(h)
-        if !hasFixedCardAspect {
+        if !hasFixedCardAspect || supportsFolding {
             hasFixedCardAspect = true
             cardAspect = min(surfW, surfH) / max(surfW, surfH)
             onDisplayResize?()
-        } else if isMini { onDisplayResize?() }
+        } else if isMini || cardPreview.span == 2 { onDisplayResize?() }
         needsLayout = true
     }
 
@@ -838,6 +935,7 @@ final class SimTile: NSView {
     }
 
     func queueKeyboard(_ action: DeviceKeyboard.Action) {
+        onPerformanceInput?()
         guard wiredIPhone == nil, !isAnnotatingIssue else { return }
         do {
             if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(inventoryKey) }
@@ -845,6 +943,7 @@ final class SimTile: NSView {
             NSSound.beep()
             return
         }
+        onLabInput?(.keyboard(action))
         if case let .text(text) = action, case let .text(previous)? = keyboardQueue.last,
            previous.utf8.count + text.utf8.count <= 1024 {
             keyboardQueue[keyboardQueue.count - 1] = .text(previous + text)
@@ -992,12 +1091,7 @@ final class SimTile: NSView {
         guard surfW > 0, bounds.width > 0, bounds.height > 0 else { return nil }
         let x = min(1, max(0, p.x / bounds.width))
         let y = min(1, max(0, 1 - p.y / bounds.height))
-        switch previewTurns {
-        case 1: return CGPoint(x: y, y: 1 - x)
-        case 2: return CGPoint(x: 1 - x, y: 1 - y)
-        case 3: return CGPoint(x: 1 - y, y: x)
-        default: return CGPoint(x: x, y: y)
-        }
+        return LabGesture.rotate(CGPoint(x: x, y: y), by: -previewTurns)
     }
 
     private func isBottomEdge(_ point: CGPoint) -> Bool {
@@ -1013,15 +1107,14 @@ final class SimTile: NSView {
     override func layout() {
         super.layout()
         indexLabel.isHidden = bounds.width < 188
+        performanceLabel.isHidden = performanceLabel.stringValue.isEmpty || bounds.width < (supportsFolding ? 458 : 258)
+        foldControl?.compact = bounds.width < 224
         let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
         let bottomSpace = isMini ? 4 : DeviceCanvasLayout.dockBottomInset
         shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: bottomSpace,
                                  width: dockWidth, height: DeviceShortcuts.height)
         let ratio = previewAspect
         let turns = presentedTurns
-        let hardwareTurns = android != nil
-            ? androidViewport?.rotation ?? (ratio > 1 ? 1 : 0)
-            : wiredIPhone != nil ? (ratio > 1 ? 1 : 0) : turns
         let inset = isMini ? 0 : DeviceCanvasLayout.sideInset
         let topSpace = isMini ? 4 : DeviceCanvasLayout.previewTopInset
         let deviceHeight = max(1, bounds.height - topSpace - bottomSpace - DeviceShortcuts.reservedHeight)
@@ -1203,6 +1296,7 @@ final class SimTile: NSView {
         let location = screenPoint
         let bottomEdge = isBottomEdge(location)
         guard bottomEdge || bezel.containsGlass(location) else { return }
+        onPerformanceInput?()
         if isAnnotatingIssue {
             openIssueEditor(at: location)
             return
@@ -1262,6 +1356,7 @@ final class SimTile: NSView {
     }
 
     override func mouseUp(with e: NSEvent) {
+        onPerformanceInput?()
         dragOrigin = nil
         if let casePress {
             self.casePress = nil
@@ -1281,9 +1376,14 @@ final class SimTile: NSView {
         let edgeButton = press.bottomEdge && dragged && moved.y >= displayView.bounds.height * 0.18 &&
             moved.y > abs(moved.x) ? (e.timestamp - edgeLastMoveAt >= 0.22 ? "recents" : "home") : nil
         if let edgeButton {
+            onLabInput?(.navigation(edgeButton))
             workflowCapture.button(edgeButton)
-        } else if workflowCapture.active {
-            workflowCapture.touch(from: press.point, to: end, duration: e.timestamp - press.time, dragged: dragged)
+        } else {
+            if let onLabInput {
+                onLabInput(.gesture(LabGesture(from: press.point, to: end, duration: e.timestamp - press.time,
+                                                dragged: dragged).rotated(by: presentedTurns)))
+            }
+            if workflowCapture.active { workflowCapture.touch(from: press.point, to: end, duration: e.timestamp - press.time, dragged: dragged) }
         }
         extendInteractivePreview()
         if directContact {
@@ -1422,6 +1522,7 @@ final class Workspace: NSView {
     private lazy var restore = NSButton(title: L("返回工作台"), target: self, action: #selector(exitMini))
     private var savedWorkspace: (frame: NSRect, selection: String?)?
     private var tiles: [SimTile] = []
+    private var animateFoldLayout = false
     private struct Catalog: Decodable {
         struct Runtime: Decodable {
             struct Model: Decodable { let identifier, name: String }
@@ -1439,7 +1540,7 @@ final class Workspace: NSView {
     private var catalog: Catalog?
     private var catalogError: String?
     private let supportsIOS: Bool
-    private var revealManagedAndroid = false
+    private var pendingManagedProfile: ManagedAndroid.Profile?
     private var managedAndroidPrompt = false
     private var androidAVDs: [String] = []
     private var androidCatalogStatus = L("正在读取 Android 设备…")
@@ -1451,6 +1552,7 @@ final class Workspace: NSView {
     private var displayLink: CADisplayLink?
     private let displayTarget = DisplayTarget()
     private var toolbar: NSStackView!
+    private lazy var identity = NSStackView(views: [title, summary])
     private static let toolbarHeight: CGFloat = 62
     private let toolbarBackground = NSVisualEffectView()
     private let toolbarDivider = NSBox()
@@ -1467,6 +1569,19 @@ final class Workspace: NSView {
     private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
     private var capturePane: NetworkCapture?
     private var databasePane: DatabaseInspector?
+    private var performancePane: PerformancePanel?
+    private let testLab = DeviceTestLab()
+    private lazy var testButton = WorkbenchButton(symbol: "checklist", title: L("测试"), label: L("设备测试"),
+                                                 target: self, action: #selector(openTestLab))
+    private lazy var testButtonWidth = testButton.widthAnchor.constraint(equalToConstant: 68)
+    @objc private func openTestLab() { testLab.show() }
+    private lazy var performanceButton = WorkbenchButton(symbol: "gauge.with.dots.needle.50percent", title: L("性能"),
+        label: L("性能监控"), target: self, action: #selector(togglePerformance))
+    private lazy var performanceTitleWidth: CGFloat = {
+        let width = (performanceButton.title as NSString).size(withAttributes: [.font: WorkbenchChrome.labelFont]).width
+        return max(68, ceil(width + 38))
+    }()
+    private lazy var performanceButtonWidth = performanceButton.widthAnchor.constraint(equalToConstant: performanceTitleWidth)
     private lazy var captureButton = WorkbenchButton(symbol: "waveform", title: L("抓包"), label: L("全局抓包"),
                                                      target: self, action: #selector(toggleCapture))
     private lazy var databaseButton = WorkbenchButton(symbol: "cylinder.split.1x2", title: L("数据库"), label: L("数据库预览"),
@@ -1530,26 +1645,32 @@ final class Workspace: NSView {
         launch.menu?.delegate = self
         let reload = WorkbenchButton(symbol: "arrow.clockwise", label: L("刷新设备"), target: self, action: #selector(refreshDevices))
         reload.toolTip = L("刷新运行中的设备")
+        testButton.toolTip = "Screen Inspector · Sync Control · AI Auto Test"
+        testLab.activityChanged = { [weak self] active in
+            self?.testButton.isAccent = active
+            self?.testButton.showsAccentBackground = active
+        }
         dashboardButton.toolTip = L("打开本机运行历史和设备控制台")
         let agent = WorkbenchButton(symbol: "sparkles", label: L("开发 Agent"), target: self, action: #selector(openAgentPanel))
         let issues = WorkbenchButton(symbol: "list.bullet.rectangle", label: L("问题清单"), target: self, action: #selector(openIssueInbox))
         issues.toolTip = L("查看所有设备的问题标注")
         let appearance = AppAppearance.shared.toolbarButton()
-        let identity = NSStackView(views: [title, summary])
         identity.orientation = .vertical
         identity.alignment = .leading
         identity.spacing = 3
         let devices = WorkbenchChrome.group([chooser, launch])
-        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, dashboardButton])
+        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, performanceButton, testButton, dashboardButton])
         let utilities = WorkbenchChrome.group([agent, issues, appearance, reload])
-        for control in [chooser, launch, captureButton, databaseButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
+        for control in [chooser, launch, captureButton, databaseButton, performanceButton, testButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
             control.heightAnchor.constraint(equalToConstant: 32).isActive = true
         }
         for control in [agent, issues, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
         appearance.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        chooser.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
         launch.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
-        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, dashboardButtonWidth])
+        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, performanceButtonWidth, testButtonWidth, dashboardButtonWidth])
         toolbar = NSStackView(views: [identity, devices, captureTools, utilities, NSView()])
+        toolbar.detachesHiddenViews = true
         toolbar.spacing = 10
         toolbar.alignment = .centerY
         // One compositor backdrop for the canvas, underneath the scroll view and all live previews.
@@ -1642,7 +1763,9 @@ final class Workspace: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(updatePreviewVisibility),
             name: NSWindow.didChangeOcclusionStateNotification, object: window)
         updatePreviewVisibility()
-        if capturePane == nil && CommandLine.arguments.contains("--resume-network-capture") {
+        if performancePane == nil && CommandLine.arguments.contains("--show-performance") {
+            togglePerformance()
+        } else if capturePane == nil && CommandLine.arguments.contains("--resume-network-capture") {
             showCapture(resume: true)
         }
     }
@@ -1675,6 +1798,7 @@ final class Workspace: NSView {
     @objc private func openIssueInbox() { IssueInbox.shared.show() }
 
     @objc private func toggleCapture() {
+        hidePerformance()
         hideDatabase()
         if let panel = capturePane {
             panel.setPanelVisible(panel.isHidden)
@@ -1711,12 +1835,51 @@ final class Workspace: NSView {
         }
     }
 
+    private var performanceDevices: [PerformanceDevice] {
+        tiles.map { tile in
+            PerformanceDevice(id: tile.inventoryKey, name: tile.deviceName,
+                              kind: tile.android != nil ? .android : tile.wiredIPhone != nil ? .iphone : .simulator,
+                              target: tile.udid)
+        }
+    }
+
+    @objc private func togglePerformance() {
+        if performancePane?.isHidden == false { hidePerformance(); return }
+        hideDatabase()
+        capturePane?.setPanelVisible(false)
+        if performancePane == nil {
+            let pane = PerformancePanel(frame: .zero)
+            pane.monitor.onClose = { [weak self] in self?.hidePerformance() }
+            pane.monitor.onBadges = { [weak self] badges in
+                for tile in self?.tiles ?? [] { tile.showPerformance(badges[tile.inventoryKey]) }
+            }
+            performancePane = pane
+            addSubview(pane, positioned: .below, relativeTo: updateBadge)
+        }
+        performancePane?.isHidden = false
+        performancePane?.monitor.setDevices(performanceDevices, preferred: selected)
+        performancePane?.monitor.start()
+        performanceButton.isAccent = true
+        performanceButton.showsAccentBackground = true
+        needsLayout = true
+    }
+
+    private func hidePerformance() {
+        guard let pane = performancePane, !pane.isHidden else { return }
+        pane.monitor.stop()
+        pane.isHidden = true
+        performanceButton.isAccent = false
+        performanceButton.showsAccentBackground = false
+        needsLayout = true
+    }
+
     @objc private func toggleDatabase() {
         if databasePane?.isHidden == false { hideDatabase() }
         else { showDatabase(device: selected) }
     }
 
     private func showDatabase(device: String?) {
+        hidePerformance()
         if databasePane == nil {
             let pane = DatabaseInspector(frame: .zero)
             pane.onClose = { [weak self] in self?.hideDatabase() }
@@ -1803,10 +1966,13 @@ final class Workspace: NSView {
                 let android = (try? result.get()) ?? self.tiles.compactMap(\.android)
                 let wiredIPhones = (try? wired.get()) ?? self.tiles.compactMap(\.wiredIPhone)
                 self.showDevices(android: android, wiredIPhones: wiredIPhones)
-                if self.revealManagedAndroid,
-                   let tile = self.tiles.first(where: { $0.android?.name == ManagedAndroid.avdName }) {
-                    self.revealManagedAndroid = false
-                    self.focus(tile.inventoryKey)
+                if let profile = self.pendingManagedProfile,
+                   let tile = self.tiles.first(where: { $0.android?.name == profile.avdName }) {
+                    self.pendingManagedProfile = nil
+                    if self.savedWorkspace != nil { self.exitMini() }
+                    if self.selected != nil { self.focus(nil) }
+                    self.layoutSubtreeIfNeeded()
+                    tile.scrollToVisible(tile.bezel.frame)
                 }
                 if case .failure(let error) = result { self.summary.toolTip = error.localizedDescription }
                 else { self.summary.toolTip = nil }
@@ -1817,9 +1983,8 @@ final class Workspace: NSView {
     private func showDevices(android: [AndroidDevice], wiredIPhones: [WiredIPhone]) {
         let records = (supportsIOS ? SGFetchBooted() as? [[String: Any]] : nil) ?? []
         let old = Dictionary(uniqueKeysWithValues: tiles.map { ($0.inventoryKey, $0) })
-        let managedName = ManagedAndroid.avdName
         let androidRecords: [[String: Any]] = android.map { device in
-            let title = device.name == managedName ? ManagedAndroid.title : device.name
+            let title = ManagedAndroid.Profile.matching(device.name)?.title ?? device.name
             return ["android": device, "udid": device.serial, "name": title]
         }
         let wiredRecords: [[String: Any]] = wiredIPhones.map { ["wiredIPhone": $0, "udid": $0.udid, "name": $0.name] }
@@ -1866,10 +2031,14 @@ final class Workspace: NSView {
             }
             tile.onDisplayResize = { [weak self, weak tile] in
                 guard let self, let tile else { return }
+                if tile.supportsFolding && !tile.isMini && tile.frame.width > 0 {
+                    self.animateFoldLayout = true
+                }
                 self.needsLayout = true
                 if tile.isMini { self.fitMini(tile) }
             }
             tile.onRefresh = { [weak self] in self?.refreshDevices() }
+            tile.onPerformanceInput = { [weak self] in self?.performancePane?.monitor.input(on: key) }
             tile.onFocus = { [weak self] in self?.focus(self?.selected == key ? nil : key) }
             tile.onDatabase = { [weak self] in self?.showDatabase(device: key) }
             tile.onMini = { [weak self] in self?.enterMini(key) }
@@ -1879,6 +2048,8 @@ final class Workspace: NSView {
         for tile in old.values where !tiles.contains(where: { $0 === tile }) { tile.removeFromSuperview() }
         rebuildChooser()
         databasePane?.setDevices(databaseDevices)
+        performancePane?.monitor.setDevices(performanceDevices)
+        testLab.update(tiles)
         if launch.isEnabled { summary.stringValue = L("\(tiles.count) 台在线") }
         if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
         focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
@@ -1993,6 +2164,7 @@ final class Workspace: NSView {
 
     private func focus(_ id: String?) {
         selected = id
+        if let id { performancePane?.monitor.selection = id }
         chooser.selectItem(at: id.flatMap { target in tiles.firstIndex(where: { $0.inventoryKey == target }).map { $0 + 1 } } ?? 0)
         for tile in tiles {
             tile.isHidden = id != nil && tile.inventoryKey != id
@@ -2014,6 +2186,7 @@ final class Workspace: NSView {
             updateBadge.frame = .zero
             capturePane?.frame = .zero
             databasePane?.frame = .zero
+            performancePane?.frame = .zero
             sidebarDivider.isHidden = true
             restore.frame = NSRect(x: 6, y: 2, width: bounds.width - 12, height: 24)
             scroll.frame = NSRect(x: 0, y: 28, width: bounds.width, height: max(1, bounds.height - 28))
@@ -2025,20 +2198,24 @@ final class Workspace: NSView {
         }
 
         let header = Self.toolbarHeight
-        let narrow = bounds.width < 840
+        let english = AppLanguage.current == .english
+        let narrow = bounds.width < (english ? 1110 : 980)
+        identity.isHidden = bounds.width < (english ? 850 : 740)
         let captureWidth: CGFloat = narrow ? 34 : 72
         if captureButtonWidth.constant != captureWidth {
             captureButtonWidth.constant = captureWidth
             databaseButtonWidth.constant = narrow ? 34 : 85
+            testButtonWidth.constant = narrow ? 34 : 68
+            performanceButtonWidth.constant = narrow ? 34 : performanceTitleWidth
             dashboardButtonWidth.constant = narrow ? 34 : dashboardTitleWidth
-            for button in [captureButton, databaseButton, dashboardButton] {
+            for button in [captureButton, databaseButton, performanceButton, testButton, dashboardButton] {
                 button.imagePosition = narrow ? .imageOnly : .imageLeading
             }
         }
         toolbarBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: header)
         toolbarDivider.frame = NSRect(x: 0, y: header - 1, width: bounds.width, height: 1)
         toolbar.frame = NSRect(x: 16, y: 10, width: max(1, bounds.width - 32), height: 42)
-        let paneVisible = capturePane?.isHidden == false || databasePane?.isHidden == false
+        let paneVisible = capturePane?.isHidden == false || databasePane?.isHidden == false || performancePane?.isHidden == false
         let paneWidth = paneVisible ? WorkspaceDivider.width(sidebarWidth, available: bounds.width) : 0
         let handleWidth = paneVisible ? WorkspaceDivider.thickness : 0
         let railWidth: CGFloat = 56
@@ -2050,6 +2227,7 @@ final class Workspace: NSView {
         let pane = NSRect(x: sidebarDivider.frame.maxX, y: header, width: paneWidth, height: scroll.frame.height)
         capturePane?.frame = pane
         databasePane?.frame = pane
+        performancePane?.frame = pane
         updateBadge.frame = NSRect(x: bounds.width - 56, y: bounds.height - 56, width: 42, height: 42)
 
         zoomRail.frame = NSRect(x: 10, y: header + 14, width: 38, height: 119)
@@ -2074,13 +2252,27 @@ final class Workspace: NSView {
         fitButton.isAccent = zoom == nil && selected == nil
         fitButton.isEnabled = !visible.isEmpty
         document.usesColumns = selected == nil && canvas.columns > 1
+        let slide = animateFoldLayout && !inLiveResize && window?.isVisible == true &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        animateFoldLayout = false
         if selected != nil, let tile = visible.first {
             let frame = NSRect(x: gap, y: gap, width: width, height: max(180, viewport.height - 2 * gap))
             if tile.frame != frame { tile.frame = frame; tile.needsLayout = true }
         } else {
             for (tile, frame) in zip(visible, canvas.frames) where tile.frame != frame {
+                let old = tile.frame
                 tile.frame = frame
                 tile.needsLayout = true
+                // Move same-row cards on the compositor, without resizing video
+                // surfaces on every animation frame or dragging cards across rows.
+                if slide, !old.isEmpty, abs(old.minY - frame.minY) < 1, abs(old.midX - frame.midX) > 1 {
+                    let move = CABasicAnimation(keyPath: "transform.translation.x")
+                    move.fromValue = old.midX - frame.midX
+                    move.toValue = 0
+                    move.duration = 0.20
+                    move.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    tile.layer?.add(move, forKey: "foldLayout")
+                }
             }
         }
         let height = selected != nil ? (visible.first?.frame.maxY ?? 0) + gap : canvas.height
@@ -2120,11 +2312,12 @@ extension Workspace: NSMenuDelegate {
             }
             menu.addItem(.separator())
         }
-        let managedName = ManagedAndroid.avdName
-        let installedAndroid = Set(androidAVDs).subtracting([managedName])
-        let managedDevice = tiles.first { $0.android?.name == managedName }
+        let profiles = ManagedAndroid.Profile.allCases
+        let managedNames = Set(profiles.map(\.avdName))
+        let installedAndroid = Set(androidAVDs).subtracting(managedNames)
+        let runningNames = Set(tiles.compactMap { $0.android?.name })
         let activeAVDs = Dictionary(tiles.compactMap { tile -> (String, String)? in
-            guard let device = tile.android, device.supportsResourceTuning, device.name != managedName else { return nil }
+            guard let device = tile.android, device.supportsResourceTuning, !managedNames.contains(device.name) else { return nil }
             return (device.name, tile.inventoryKey)
         }, uniquingKeysWith: { first, _ in first })
         let android = installedAndroid.union(activeAVDs.keys).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -2150,18 +2343,14 @@ extension Workspace: NSMenuDelegate {
         addPlatform("iOS · SimSlim", to: menu, choices: iOS, empty: iOSStatus, slim: true)
         let androidMenu = NSMenu()
         menu.addItem(withTitle: L("Android 模拟器"), action: nil, keyEquivalent: "").submenu = androidMenu
-        if let managedDevice {
-            let item = androidMenu.addItem(withTitle: ManagedAndroid.title + L(" · 运行中"),
-                                           action: #selector(launchSelection(_:)), keyEquivalent: "")
+        let startupStatus = ManagedAndroid.needsDownload ? L(" · 首次下载…") : L(" · 启动")
+        for profile in profiles {
+            let status = runningNames.contains(profile.avdName) ? L(" · 运行中") : startupStatus
+            let item = androidMenu.addItem(withTitle: profile.title + status,
+                                           action: #selector(selectManagedAndroid(_:)), keyEquivalent: "")
             item.target = self
-            item.image = WorkbenchChrome.icon("iphone")
-            item.representedObject = (LaunchTarget.runningAndroid(managedDevice.inventoryKey), false)
-        } else {
-            let status = ManagedAndroid.needsDownload ? L(" · 首次下载…") : L(" · 启动")
-            let item = androidMenu.addItem(withTitle: ManagedAndroid.title + status,
-                                           action: #selector(startManagedAndroid), keyEquivalent: "")
-            item.target = self
-            item.image = WorkbenchChrome.icon(ManagedAndroid.needsDownload ? "arrow.down.to.line" : "iphone")
+            item.image = WorkbenchChrome.icon(profile.icon)
+            item.representedObject = profile
             item.toolTip = L("首次使用时准备 Android 运行环境，启动后在工作台内显示画面。")
         }
         androidMenu.addItem(.separator())
@@ -2200,9 +2389,18 @@ extension Workspace: NSMenuDelegate {
         }
     }
 
-    @objc func startManagedAndroid() {
+    @objc private func selectManagedAndroid(_ sender: NSMenuItem) {
+        guard let profile = sender.representedObject as? ManagedAndroid.Profile else { return }
+        if tiles.contains(where: { $0.android?.name == profile.avdName }) {
+            showManagedAndroid(profile)
+        } else {
+            startManagedAndroid(profile)
+        }
+    }
+
+    func startManagedAndroid(_ profile: ManagedAndroid.Profile) {
         guard launch.isEnabled, !managedAndroidPrompt else { return }
-        guard ManagedAndroid.needsApproval else { bootManagedAndroid(); return }
+        guard ManagedAndroid.needsApproval else { bootManagedAndroid(profile); return }
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = L("准备内置 Android 16")
@@ -2222,21 +2420,21 @@ extension Workspace: NSMenuDelegate {
             guard response == .alertFirstButtonReturn else { return }
             do {
                 try ManagedAndroid.approveDownload()
-                self.bootManagedAndroid()
+                self.bootManagedAndroid(profile)
             } catch { self.presentError(error) }
         }
     }
 
-    func showManagedAndroid() {
-        revealManagedAndroid = true
+    func showManagedAndroid(_ profile: ManagedAndroid.Profile) {
+        pendingManagedProfile = profile
         refreshDevices()
     }
 
-    private func bootManagedAndroid() {
-        startDevice(L("正在准备 Android 16…"), completion: { [weak self] in
-            self?.revealManagedAndroid = true
+    private func bootManagedAndroid(_ profile: ManagedAndroid.Profile) {
+        startDevice(L("正在准备 \(profile.title)…"), completion: { [weak self] in
+            self?.pendingManagedProfile = profile
         }) { [weak self] in
-            _ = try ManagedAndroid.start { message in
+            _ = try ManagedAndroid.start(profile) { message in
                 DispatchQueue.main.async { self?.summary.stringValue = message }
             }
         }
@@ -2278,7 +2476,7 @@ extension Workspace: NSMenuDelegate {
 
 final class Delegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
-    private var pendingAndroidRequest: String?
+    private var pendingAndroidRequest: ManagedAndroid.Request?
     private var changingLanguage = false
 
     func changeLanguage(to language: AppLanguage) {
@@ -2314,6 +2512,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let supportsIOS = SGLoadFrameworks()
         window = NSWindow(contentRect: NSRect(x: 80, y: 60, width: 1180, height: 760),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        // Quit cleanup still needs the workspace after the last window closes.
+        window.isReleasedWhenClosed = false
         window.title = "DeviceLoomAI"
         window.minSize = NSSize(width: 680, height: 400)
         window.setFrameAutosaveName("SimGrid Workspace")
@@ -2323,16 +2523,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if let request = pendingAndroidRequest { openManagedAndroid(request) }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first(where: { $0.scheme == "deviceloomai" && $0.host == "android" &&
-            ["/setup", "/show"].contains($0.path) && $0.query == nil }) else { return }
-        openManagedAndroid(url.path)
+        if let request = urls.lazy.compactMap(ManagedAndroid.Request.init(url:)).first {
+            openManagedAndroid(request)
+        }
     }
-    private func openManagedAndroid(_ request: String) {
+    private func openManagedAndroid(_ request: ManagedAndroid.Request) {
         guard let workspace = window?.contentView as? Workspace else { pendingAndroidRequest = request; return }
         pendingAndroidRequest = nil
         window.makeKeyAndOrderFront(nil)
-        if request == "/setup" { workspace.startManagedAndroid() }
-        else { workspace.showManagedAndroid() }
+        if request.setup { workspace.startManagedAndroid(request.profile) }
+        else { workspace.showManagedAndroid(request.profile) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
@@ -2361,12 +2561,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
     static func main() {
         if CommandLine.arguments.dropFirst().first == "--start-managed-android" {
             do {
-                let response: [String: String]
+                let args = CommandLine.arguments.dropFirst(2)
+                guard args.count <= 1, let profile = ManagedAndroid.Profile(rawValue: args.first ?? "phone") else {
+                    FileHandle.standardError.write(Data("Expected Android profile phone, tablet or fold.\n".utf8))
+                    exit(2)
+                }
+                var response = ["profile": profile.rawValue, "name": profile.title]
                 if ManagedAndroid.needsDownload {
-                    response = ["status": ManagedAndroid.needsApproval ? "approval_required" : "download_required"]
+                    response["status"] = ManagedAndroid.needsApproval ? "approval_required" : "download_required"
                 } else {
-                    let device = try ManagedAndroid.start()
-                    response = ["status": "ready", "device": "android:" + device.serial, "name": ManagedAndroid.title]
+                    let device = try ManagedAndroid.start(profile)
+                    response["status"] = "ready"
+                    response["device"] = "android:" + device.serial
                 }
                 print(String(decoding: try JSONSerialization.data(withJSONObject: response), as: UTF8.self))
             } catch {

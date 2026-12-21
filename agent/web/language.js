@@ -55,6 +55,7 @@ const uiText = (() => {
         "{0} 条连接未接受调试证书": "{0} connections rejected the debug certificate",
         "· 已启用": "· Enabled",
         "一侧正文不可读取，正文比较已跳过。": "One response body was unreadable. Skipped body comparison.",
+        "一致": "Identical",
         "一次最多导入 1000 条 HAR 请求。": "Import up to 1,000 HAR requests at a time.",
         "上传所选运行": "Upload Selected Run",
         "上次抓包的代理还在等待恢复": "Proxy settings from the previous capture are still being restored",
@@ -79,6 +80,8 @@ const uiText = (() => {
         "代理启动失败": "Could not start the proxy",
         "代理启动超时": "Proxy startup timed out",
         "代理已接入": "Proxy Connected",
+        "代理已接入，自检未通过，正在重试。": "Proxy connected. The local check failed and will retry.",
+        "代理已接入，等待 App 发出请求。": "Proxy connected. Waiting for an app request.",
         "代理未接入": "Proxy Disconnected",
         "代理未收到 HTTP 响应头，因此没有状态码。": "The proxy received no HTTP response headers, so there is no status code.",
         "任务": "Task",
@@ -445,6 +448,8 @@ const uiText = (() => {
         "自动安装模拟器调试证书失败。": "Could not install the simulator debug certificate automatically.",
         "自动解密握手失败，后续连接保持加密透传。": "The automatic decryption handshake failed. Later connections will pass through encrypted.",
         "内置 Android 16": "Built-in Android 16",
+        "内置 Pixel Tablet": "Built-in Pixel Tablet",
+        "内置 Pixel 9 Pro Fold": "Built-in Pixel 9 Pro Fold",
         "内置 Android 将在后续新连接上自动重试。首次调试时，请在 Android 设置中信任调试证书。": "Built-in Android retries on later connections. Trust the debug certificate in Android Settings on first use.",
         "在 Android 中打开更多安全和隐私设置 → 加密与凭据 → 安装证书 → CA 证书。确认后点击文件选择器左上角菜单，切到 Downloads 并选择 DeviceLoomAI-Capture.crt。": "In Android, go to More security & privacy → Encryption & credentials → Install a certificate → CA certificate. Confirm, open the picker’s top-left menu, and choose DeviceLoomAI-Capture.crt under Downloads.",
         "自动解密握手失败，后续连接将透传": "Automatic decryption failed; later connections will pass through encrypted.",
@@ -570,7 +575,14 @@ const uiText = (() => {
         "领取设备并运行 e2e": "Claim Device and Run E2E",
         "额外延迟（毫秒）": "Extra Delay (ms)",
         "高延迟 · 700 ms": "High Latency · 700 ms",
-        "（已检测）": " (Detected)"
+        "（已检测）": " (Detected)",
+        "分流已就绪，等待 App 发出请求。": "Traffic routing is ready. Waiting for an app request.",
+        "对比同一接口": "Compare This Endpoint",
+        "对比请求": "Request to Compare",
+        "已看到 TLS 连接，暂无可查看的 HTTP 请求。": "TLS connections detected. No HTTP requests to inspect yet.",
+        "应用未接受调试证书，连接详情中可查看原因。": "The app rejected the debug certificate. See the connection details.",
+        "本地自检通过": "Local Check Passed",
+        "查看接入详情": "View Connection Details"
     };
     const inChinese = new URLSearchParams(location.search).get("lang") === "zh-Hans";
 
